@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="프레시밀 중식 샐러드 예약">
+  <title>중식 샐러드 예약</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/">프레시밀 예약</a>
+      <time id="today"></time>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="intro">
+      <p class="location">CJ 프레시밀</p>
+      <h1>중식 샐러드 예약</h1>
+      <p class="pickup">1개 <span aria-hidden="true">·</span> 오전 11시 픽업 <span aria-hidden="true">·</span> 0원</p>
+    </div>
+
+    <section id="auth-panel" class="surface auth" data-status="unknown" aria-labelledby="auth-title">
+      <div>
+        <p class="section-label">계정 연결</p>
+        <h2 id="auth-title" aria-live="polite">CJ 프레시밀 로그인</h2>
+        <p id="auth-description" class="muted" aria-live="polite">연결 상태를 불러오는 중이에요.</p>
+        <small id="auth-time"></small>
+      </div>
+      <form id="credential-form">
+        <label class="field">CJ 아이디<input id="meal-user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required></label>
+        <label class="field">CJ 비밀번호<input id="meal-password" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label class="inline"><input id="remember-login" type="checkbox"> 로그인 확인 후 계정 저장</label>
+        <button class="button primary" type="submit" disabled>CJ 로그인 확인</button>
+        <button class="button secondary" type="button" id="open-local-login" hidden>CJ 공식 로그인 창 열기</button>
+      </form>
+    </section>
+
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+
+    <div id="booking-dashboard" hidden>
+      <section class="surface booking" aria-labelledby="booking-title">
+        <div class="section-head">
+          <div>
+            <p id="week-range" class="section-label"></p>
+            <h2 id="booking-title">다음 주 신청</h2>
+          </div>
+          <button id="check" class="button secondary" type="button">예약 새로고침</button>
+        </div>
+        <div id="day-cards" class="day-cards" aria-label="다음 주 식사 날짜"></div>
+        <p class="muted">신청할 날짜를 선택하세요. 예약된 날짜를 누르면 취소 내용을 확인할 수 있어요.</p>
+        <button id="run" class="button primary" type="button">선택한 날짜 신청</button>
+        <p id="progress" class="muted" role="status" hidden></p>
+      </section>
+
+      <div class="details-grid">
+        <section class="surface schedule" aria-labelledby="schedule-title">
+          <div class="section-head">
+            <h2 id="schedule-title">정기예약</h2>
+            <label class="inline toggle"><input type="checkbox" id="enabled" role="switch" aria-label="정기예약"><span id="schedule-status">꺼짐</span></label>
+          </div>
+          <p id="schedule-caption" class="muted">정기예약은 꺼져 있어요.</p>
+          <p id="next-execution" class="next-run">다음 정기 실행 없음</p>
+          <form id="settings-form">
+            <fieldset><legend>식사 요일</legend><div id="weekdays" class="weekdays"></div></fieldset>
+            <label class="field">월요일 실행 시간 (한국시간)<input id="time" type="time" value="09:00" max="15:59" required></label>
+            <p class="muted">결과가 확인되지 않은 예약은 금요일 오전 9시에 다시 조회해요.</p>
+            <button type="submit" class="button primary">요일과 시간 저장</button>
+          </form>
+        </section>
+
+        <aside class="surface account" aria-labelledby="account-title">
+          <h2 id="account-title">CJ 계정과 예약 상태</h2>
+          <p id="connection-status" class="next-run"></p>
+          <p id="connection-caption" class="muted"></p>
+          <div class="account-actions">
+            <button id="auth-check" class="button secondary" type="button">로그인 상태 확인</button>
+            <button id="login" class="button secondary" type="button">CJ 계정 다시 연결</button>
+            <button id="clear-credentials" class="button secondary" type="button">저장 계정 삭제</button>
+          </div>
+        </aside>
+      </div>
+
+      <details class="surface history" open>
+        <summary>실행 기록</summary>
+        <div id="runs"></div>
+      </details>
+      <footer>다음 주분 신청 마감은 금요일 오후 4시예요.</footer>
+    </div>
+  </main>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">선택한 날짜를 예약할까요?</h2>
+      <p id="confirm-text"></p>
+      <div class="dialog-actions"><button value="cancel" class="button secondary" autofocus>돌아가기</button><button value="ok" class="button primary">0원 예약 신청</button></div>
+    </form>
+  </dialog>
+  <dialog id="cancel-confirm" aria-labelledby="cancel-title">
+    <form method="dialog">
+      <h2 id="cancel-title">이 날짜의 예약을 취소할까요?</h2>
+      <p id="cancel-text"></p>
+      <div class="dialog-actions"><button value="keep" class="button secondary" autofocus>예약 유지</button><button value="cancel-booking" class="button danger">예약 취소</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
