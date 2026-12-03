@@ -16,6 +16,7 @@ class Site:
         self.fail=False
     def snapshot(self):return self.state
     def reserve(self,product):
+        self.booking_checkpoint('submitting',product['day'])
         if self.fail:raise TimeoutError('unclear result')
         self.state['orders'].append({'day':product['day'],'name':product['name'],'order_id':'receipt','status':'신청완료'})
         return 'receipt'
@@ -87,3 +88,37 @@ class BookingTests(unittest.TestCase):
         self.store.set_booking('2026-11-10','not_submitted','')
         result=BookingRunner(self.store,Site()).execute(['2026-11-10'],'run')
         self.assertEqual(result['days'][0]['status'],'booked')
+
+    def test_interrupted_batch_reports_every_unattempted_day(self):
+        dates=['2026-11-10','2026-11-11','2026-11-12']
+        self.site.fail=True
+        self.site.phase='결제 가능 여부 확인'
+        result=self.runner.execute(dates,'run')
+        self.assertEqual([d['date'] for d in result['days']],dates)
+        self.assertEqual([d['status'] for d in result['days']],['uncertain','waiting','waiting'])
+        self.assertEqual(result['days'][0]['error_type'],'TimeoutError')
+        self.assertIsNone(self.store.booking(dates[1]))
+        self.assertTrue(result['attention'])
+
+    def test_lost_payment_response_is_reconciled_without_resubmission(self):
+        dates=['2026-11-10','2026-11-11','2026-11-12']
+        product=self.site.state['products'][0]
+        self.site.state['products']=[dict(product,day=day) for day in dates]
+        submissions=[]
+        def reserve(product):
+            submissions.append(product['day'])
+            self.site.state['orders'].append(dict(day=product['day'],name=product['name'],
+                                                  order_id=product['day'],status='신청완료'))
+            if len(submissions)==1:
+                raise TimeoutError('private response must not be logged')
+            return product['day']
+        self.site.reserve=reserve
+        with self.assertLogs(level='WARNING') as logs:
+            result=self.runner.execute(dates,'run')
+        self.assertEqual(submissions,dates)
+        self.assertEqual([d['status'] for d in result['days']],['existing','booked','booked'])
+        self.assertFalse(result['attention'])
+        self.assertNotIn('private response',str(logs.output))
+        result=self.runner.execute(dates,'run')
+        self.assertEqual(submissions,dates)
+        self.assertTrue(all(d['status']=='existing' for d in result['days']))

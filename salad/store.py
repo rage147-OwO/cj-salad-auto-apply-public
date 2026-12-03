@@ -116,6 +116,13 @@ class Store:
             row = db.execute("SELECT status, result FROM runs WHERE schedule_key=?", (key,)).fetchone()
         return {**dict(row), "result": json.loads(row["result"])} if row else None
 
+    def weekly_runs(self, monday):
+        with self.db() as db:
+            rows = db.execute("SELECT * FROM runs WHERE mode='run' AND "
+                              "(schedule_key=? OR schedule_key LIKE ?) ORDER BY id DESC",
+                              (monday, monday + ":retry:%")).fetchall()
+        return [{**dict(row), "result": json.loads(row["result"])} for row in rows]
+
     def latest_booking_result(self):
         with self.db() as db:
             rows = db.execute("SELECT result FROM runs WHERE mode IN ('check','login','run','status','cancel') "

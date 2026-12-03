@@ -33,7 +33,8 @@ class FreshMealBrowser:
             require_store_config()
             self.context = self.runtime.chromium.launch_persistent_context(
                 str(self.data_dir / "profile"), headless=not self.visible,
-                viewport={"width": 470, "height": 900}, locale="ko-KR", timezone_id="Asia/Seoul")
+                viewport={"width": 470, "height": 900}, locale="ko-KR", timezone_id="Asia/Seoul",
+                **options)
             self.context.set_default_timeout(15000)
             self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
             return self
@@ -98,7 +99,7 @@ class FreshMealBrowser:
             if credentials:
                 if self.page.url.split("?", 1)[0].rstrip("/") != BASE + "/login":
                     raise LoginRequired("프레시밀 로그인 주소를 확인해 주세요.")
-                if not self.visible and self.page.locator("#grecaptchaWarp").count():
+                if not self.visible and self.page.locator("#grecaptchaWarp").is_visible():
                     raise LoginRequired("보안 인증이 필요해요. 프레시밀 로그인 창에서 직접 인증해 주세요.")
                 try:
                     self.page.locator("#userId").fill(credentials["username"])
@@ -112,6 +113,8 @@ class FreshMealBrowser:
         while time.monotonic() < deadline:
             if self.page.is_closed():
                 raise ValueError("로그인 창이 닫혔어요. 다시 연결해 주세요.")
+            if not self.visible and self.page.locator("#grecaptchaWarp").is_visible():
+                raise LoginRequired("CJ에서 보안 인증을 요청했어요. CJ 공식 화면에서 직접 인증해야 해요.")
             if "/login" not in self.page.url and "/member/" not in self.page.url:
                 self.dismiss_prompt()
                 return
@@ -150,9 +153,22 @@ class FreshMealBrowser:
             return []
         return [{"name": "장바구니 상품 있음"}]
 
+    def cart_contents(self):
+        if not self.cart_items():
+            return []
+        raw = self.page.locator(".cart-info-wrap").evaluate_all("""boxes => boxes.map(box => ({
+            name:box.querySelector('.info dt strong')?.textContent || '',
+            pickup:box.closest('li')?.querySelector('.pickup-type')?.innerText || '',
+            price:box.querySelector('.total dd strong')?.textContent || '',
+            quantity:Number(box.querySelector('input[type=number]')?.value)
+        }))""")
+        if not raw:
+            raise ValueError("장바구니 상품을 확인하지 못했어요. 신청을 중단해요.")
+        return [self.purchase_row(item) for item in raw]
+
     def snapshot(self):
         orders = self.orders()
-        cart = self.cart_items()
+        cart = self.cart_contents()
         self.visit(f"/order/store/{STORE_ID}?selectedStore={STORE_ID}", "주문/예약하기")
         self.assert_store()
         # Vue loads asynchronously. Require the rendered count and list to agree.
@@ -236,9 +252,18 @@ class FreshMealBrowser:
         if product["name"] not in self.page.locator("body").inner_text():
             raise ValueError("장바구니 상품이 달라요.")
         self.validate_cart(product)
+        checkpoint = getattr(self, "booking_checkpoint", None)
+        if checkpoint:
+            checkpoint("cart_pending", product["day"])
         pay.click()
         self.page.wait_for_load_state("networkidle")
         expect(self.page.get_by_role("heading", name="주문서", exact=True)).to_be_visible()
+        self.phase = "주문서 초기화"
+        # CJ checkBfCache runs 500 ms after mount. Earlier agreement clicks
+        # trigger a reload alert that blocks payment even on a fresh page.
+        self.page.wait_for_timeout(750)
+        expect(self.page.locator(".pop-layer:visible")).to_have_count(0)
+        expect(self.page.locator("#checkboxtype3[name=agreechk]")).not_to_be_checked()
         self.assert_store()
         expect(self.page.get_by_text(re.compile(re.escape(product["day"]) + r".*11:00"))).to_be_visible()
         self.phase = "결제수단 확인"
@@ -252,11 +277,20 @@ class FreshMealBrowser:
             raise ValueError("최종 결제금액이 0원이 아니에요.")
         self.validate_checkout(product)
         assert_booking_open(now_kst())
-        self.phase = "결제 요청"
+        self.phase = "결제 가능 여부 확인"
         self.page.locator("#fs_pay").click()
+        self.phase = "결제 확인창 검증"
+        confirmation = self.page.locator(".pop-layer:visible")
+        expect(confirmation).to_have_count(1)
+        expect(confirmation.get_by_text("결제 하시겠습니까?", exact=True)).to_be_visible()
         assert_booking_open(now_kst())
-        self.page.get_by_role("button", name="확인", exact=True).click()
-        expect(self.page.get_by_role("heading", name="주문 완료", exact=True)).to_be_visible()
+        self.phase = "결제 요청"
+        if checkpoint:
+            # Persist before the only action that can finally submit an order.
+            checkpoint("submitting", product["day"])
+        confirmation.get_by_role("button", name="확인", exact=True).click()
+        self.phase = "주문 완료 확인"
+        expect(self.page.get_by_role("heading", name="주문 완료", exact=True)).to_be_visible(timeout=30000)
         text = self.page.locator("body").inner_text()
         receipt = re.search(r"주문번호\s*:\s*([A-Za-z0-9]+)", text)
         if not receipt:

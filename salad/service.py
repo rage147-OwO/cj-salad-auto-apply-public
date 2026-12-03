@@ -1,8 +1,9 @@
+import logging
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from .booking import BookingRunner, CancellationRunner, status_result
-from .schedule import next_execution, next_week_dates, now_kst, schedule_due
+from .schedule import KST, next_execution, next_week_dates, now_kst, schedule_due
 from .store import Busy
 
 
@@ -25,7 +26,31 @@ class Service:
                 "connection": self.store.meta("connection", {"connected": False, "authenticated": None}),
                 "local_login_available": not self.headless_login,
                 "credentials_saved": bool(self.store.meta("credentials")),
-                "auth_preferences": self.store.meta("auth_preferences", {"auto_login": True})}
+                "auth_preferences": self.store.meta("auth_preferences", {"auto_login": True}),
+                "next_retry": self.retry_time(now),
+                "automatic_login_blocked": bool(self.store.meta("auth_retry_blocked"))}
+
+    def retry_time(self, now):
+        now = now.astimezone(KST)
+        settings = self.store.settings()
+        if not schedule_due(now, settings):
+            return None
+        dates = next_week_dates(now, settings["weekdays"])
+        if all((self.store.booking(day) or {}).get("status") in ("confirmed", "cancelled") for day in dates):
+            return None
+        monday = (now.date() - timedelta(days=now.weekday())).isoformat()
+        blocked = self.store.meta("auth_retry_blocked", {}) or {}
+        if blocked.get("week") == monday:
+            return None
+        runs = self.store.weekly_runs(monday)
+        if not runs or runs[0]["status"] == "running":
+            return None
+        delays = (60, 300, 900, 1800, 3600)
+        last = runs[0]
+        due = datetime.fromisoformat(last["finished"] or last["started"]) + timedelta(
+            seconds=delays[min(len(runs)-1, len(delays)-1)])
+        cutoff = now.replace(hour=16, minute=0, second=0, microsecond=0) + timedelta(days=4-now.weekday())
+        return due.isoformat() if due < cutoff else None
 
     def save_settings(self, value):
         if value.get("enabled") and not self.store.settings()["enabled"]:
@@ -114,15 +139,17 @@ class Service:
                         site.login(auto_login=True, credentials=credentials)
                         site.check_auth()
                 auth_verified = True
+                self.store.set_meta("auth_retry_blocked", None)
                 connection = ({"connected": False} if login_credentials is not None
                               else self.store.meta("connection", {"connected": False}))
                 connection.update(authenticated=True, auth_checked_at=now_kst().isoformat(), auth_error=None)
                 self.store.set_meta("connection", connection)
                 if mode == "auth-check":
-                    self.store.finish_run(run_id, "ok", "프레시밀에 로그인되어 있어요. 예약은 변경하지 않았어요.")
-                    return
+                    result = None
                 dates = selected_dates or next_week_dates(now_kst(), self.store.settings()["weekdays"])
-                if mode == "status":
+                if mode == "auth-check":
+                    pass
+                elif mode == "status":
                     for target in next_week_dates(now_kst(),[0,1,2,3,4]):
                         local = self.store.booking(target)
                         if local and local["status"] == "cancel_pending":
@@ -136,6 +163,10 @@ class Service:
                     site.target_dates = dates
                     result = BookingRunner(self.store, site).execute(dates, "check" if mode == "login" else mode,
                                                                    rebook_cancelled=(mode=="run" and selected_dates is not None))
+            if mode == "auth-check":
+                self.store.finish_run(run_id, "ok", "프레시밀에 로그인되어 있어요. 예약은 변경하지 않았어요.")
+                self.run_due_schedule(now_kst())
+                return
             connection.update(connected=True, checked_at=now_kst().isoformat(), booking_error=None)
             self.store.set_meta("connection", connection)
             status = "attention" if result["attention"] else "ok"
@@ -144,6 +175,8 @@ class Service:
                 "예약 상태를 새로고침했어요. 추가 신청은 하지 않았어요." if mode == "status" else
                 "로그인과 예약 상태를 확인했어요. 추가 신청은 하지 않았어요." if mode != "run" else "예약 처리를 마쳤어요.")
             self.store.finish_run(run_id, status, message, result)
+            if mode in ("login", "auth-check"):
+                self.run_due_schedule(now_kst())
         except Exception as exc:
             from .browser import LoginRequired
             message = str(exc) if isinstance(exc, ValueError) else (
@@ -158,6 +191,13 @@ class Service:
             else:
                 connection["booking_error"] = message
             self.store.set_meta("connection", connection)
+            if mode == "run" and isinstance(exc, LoginRequired) and not auth_verified:
+                with self.store.db() as db:
+                    row = db.execute("SELECT schedule_key FROM runs WHERE id=?", (run_id,)).fetchone()
+                if row and row["schedule_key"]:
+                    week = row["schedule_key"].split(":", 1)[0]
+                    self.store.set_meta("pending_auth_schedule", week)
+                    self.store.set_meta("auth_retry_blocked", {"week": week, "at": now_kst().isoformat()})
             self.store.finish_run(run_id, "error", message)
 
     def scheduler(self):
@@ -165,22 +205,33 @@ class Service:
             try:
                 now = now_kst()
                 self.run_due_schedule(now)
-            except (Busy, ValueError):
-                pass
+            except Exception as exc:
+                logging.exception("Schedule evaluation failed: %s", type(exc).__name__)
 
     def run_due_schedule(self, now):
+        now = now.astimezone(KST)
         settings = self.store.settings()
         if not settings["enabled"]:
             return
         monday = (now.date() - timedelta(days=now.weekday())).isoformat()
-        if schedule_due(now, settings) and not self.store.scheduled_run(monday):
-            self.start_job("run", monday)
+        runs = self.store.weekly_runs(monday)
+        active = any(run["status"] == "running" for run in self.store.runs())
+        if schedule_due(now, settings) and not active:
+            blocked = (self.store.meta("auth_retry_blocked", {}) or {}).get("week") == monday
+            if not runs and not blocked:
+                self.start_job("run", monday)
+            else:
+                retry = self.retry_time(now)
+                if retry and now >= datetime.fromisoformat(retry):
+                    self.start_job("run", f"{monday}:retry:{runs[0]['id']}")
         if now.weekday() != 4 or now.hour < 9:
+            return
+        if any(run["status"] == "running" for run in self.store.runs()):
             return
         check_key = f"{monday}:friday-check"
         if self.store.scheduled_run(check_key):
             return
-        run = self.store.scheduled_run(monday)
+        run = runs[0] if runs else None
         confirmed = {row["date"] for row in (run or {}).get("result", {}).get("days", [])
                      if row["status"] in ("booked", "existing", "cancelled")}
         if set(next_week_dates(now, settings["weekdays"])) - confirmed:

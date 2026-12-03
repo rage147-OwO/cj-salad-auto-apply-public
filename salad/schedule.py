@@ -39,8 +39,10 @@ def assert_booking_open(now):
 
 def schedule_due(now, settings):
     now = now.astimezone(KST)
-    return (settings["enabled"] and now.weekday() == 0 and
-            (now.hour, now.minute) >= (settings["hour"], settings["minute"]))
+    return (settings["enabled"] and now.weekday() <= 4 and
+            not (now.weekday() == 4 and now.hour >= 16) and
+            (now.weekday() != 0 or
+             (now.hour, now.minute) >= (settings["hour"], settings["minute"])))
 
 
 def next_execution(now, settings):

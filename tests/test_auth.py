@@ -49,3 +49,55 @@ class AuthTests(unittest.TestCase):
         for _ in range(31):
             run=self.store.start_run('auth-check');self.store.finish_run(run,'ok','logged in')
         self.assertEqual(self.service.state()['booking_result'],result)
+
+    def test_expired_session_uses_encrypted_credentials_and_finishes_week(self):
+        from test_automatic_recovery import RecoveringSite, NOW, WEEK, DATES
+        from salad.browser import LoginRequired
+        class Expired(RecoveringSite):
+            renewed=False
+            logins=0
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def check_auth(self):
+                if not self.renewed:raise LoginRequired('expired fixture session')
+                return True
+            def login(inner,auto_login,credentials):
+                self.assertTrue(auto_login)
+                self.assertEqual(credentials,{'username':'fixture','password':'fixture-password'})
+                inner.renewed=True;inner.logins+=1
+        self.store.save_credentials({'username':'fixture','password':'fixture-password'})
+        site=Expired()
+        run=self.store.start_run('run',WEEK)
+        with patch('salad.service.now_kst',return_value=NOW), \
+             patch('salad.browser.FreshMealBrowser',return_value=site):
+            self.service._job(run,'run')
+        self.assertEqual(site.logins,1)
+        self.assertEqual(site.submissions,DATES)
+        self.assertEqual(self.store.runs()[0]['status'],'ok')
+        self.assertTrue(self.store.meta('connection')['authenticated'])
+
+    def test_failed_reauthentication_blocks_repeated_login_attempts(self):
+        from test_automatic_recovery import NOW,WEEK
+        from salad.browser import LoginRequired
+        class Blocked(Site):
+            def check_auth(self):raise LoginRequired('expired session')
+            def login(self,**kwargs):raise LoginRequired('보안 인증이 필요해요')
+        self.store.save_credentials({'username':'fixture','password':'fixture-password'})
+        run=self.store.start_run('run',WEEK)
+        with patch('salad.service.now_kst',return_value=NOW), \
+             patch('salad.browser.FreshMealBrowser',return_value=Blocked()):
+            self.service._job(run,'run')
+        self.assertEqual(self.store.meta('auth_retry_blocked')['week'],WEEK)
+        self.assertEqual(self.store.runs()[0]['status'],'error')
+
+    def test_auth_check_closes_browser_before_resuming_scheduled_work(self):
+        class Closed(Site):
+            closed=False
+            def __exit__(self,*args):self.closed=True
+        site=Closed();run=self.store.start_run('auth-check')
+        def resume(now):self.assertTrue(site.closed)
+        with patch('salad.browser.FreshMealBrowser',return_value=site), \
+             patch.object(self.service,'run_due_schedule',side_effect=resume) as scheduled:
+            self.service._job(run,'auth-check')
+        scheduled.assert_called_once()
+        self.assertEqual(self.store.runs()[0]['status'],'ok')

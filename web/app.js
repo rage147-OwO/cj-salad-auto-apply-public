@@ -1,11 +1,11 @@
 'use strict';
 const $=id=>document.getElementById(id), names=['월','화','수','목','금'];
-const statusNames={ready:'신청 가능',not_booked:'미신청',existing:'예약됨 · 취소',booked:'예약됨 · 취소',cancelled:'취소됨',uncertain:'확인 필요',unavailable:'상품 없음',blocked:'조건 확인',waiting:'조회 전',running:'진행 중',ok:'완료',attention:'확인 필요',error:'확인 필요',interrupted:'중단됨'};
+const statusNames={ready:'신청 가능',not_booked:'미신청',existing:'예약됨 · 취소',booked:'예약됨 · 취소',cancelled:'취소됨',uncertain:'확인 필요',unavailable:'상품 없음',blocked:'조건 확인',waiting:'조회 전',retrying:'자동 재시도 대기',running:'진행 중',ok:'완료',attention:'확인 필요',error:'확인 필요',interrupted:'중단됨'};
 let state=null,dirty=false,saving=false,editingLogin=false,submittingLogin=false,initializedWeek='',selection=new Set(),cancelTarget=null,confirmDates=[],seenOutcome=null;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 function flash(message,error=false){$('notice').hidden=false;$('notice').textContent=message;$('notice').className=error?'error':'';}
 function timeLabel(iso){return new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso));}
-function badge(status){return el('span',statusNames[status]||status,`badge ${['ready','existing','booked','ok'].includes(status)?'good':['uncertain','unavailable','blocked','error','attention'].includes(status)?'warn':''}`);}
+function badge(status){return el('span',statusNames[status]||status,`badge ${['ready','existing','booked','ok'].includes(status)?'good':['uncertain','unavailable','blocked','retrying','error','attention'].includes(status)?'warn':''}`);}
 for(let i=0;i<5;i++){const label=el('label',undefined,'weekday'),input=el('input');input.type='checkbox';input.value=i;input.name='weekday';input.setAttribute('aria-label',names[i]+'요일');label.append(input,el('span',names[i]));$('weekdays').append(label);}
 async function api(path,body){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':state.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'요청을 처리하지 못했어요.');return value;}
 function latestDays(){const latest={};for(const run of state.runs){for(const row of run.result.days||[]){if(!latest[row.date])latest[row.date]=row;}}for(const row of state.booking_result?.days||[]){if(!latest[row.date])latest[row.date]=row;}return latest;}
@@ -31,7 +31,7 @@ function render(value){
  $('open-local-login').disabled=value.busy||submittingLogin;
  $('auth-time').textContent=c.auth_checked_at?'최근 확인 '+timeLabel(c.auth_checked_at):'';
  ['login','auth-check','check'].forEach(id=>$(id).disabled=value.busy||saving);
- $('schedule-status').textContent=value.settings.enabled?'켜짐':'꺼짐';$('schedule-caption').textContent=value.settings.enabled?'매주 월요일에 신청해요':'정기 신청은 꺼져 있어요';$('next-execution').textContent=value.next_execution?timeLabel(value.next_execution):'다음 정기 실행 없음';$('connection-status').textContent=value.busy?'작업 진행 중':c.connected?'최근 조회 완료':'조회 필요';$('connection-caption').textContent=c.checked_at?'최근 예약 조회 '+timeLabel(c.checked_at):'예약 새로고침으로 확인해 주세요';
+ $('schedule-status').textContent=value.settings.enabled?'켜짐':'꺼짐';$('schedule-caption').textContent=value.settings.enabled?'매주 월요일에 신청해요':'정기 신청은 꺼져 있어요';$('next-execution').textContent=value.next_retry?timeLabel(value.next_retry):value.next_execution?timeLabel(value.next_execution):'다음 정기 실행 없음';$('connection-status').textContent=value.busy?'작업 진행 중':c.connected?'최근 조회 완료':'조회 필요';$('connection-caption').textContent=c.checked_at?'최근 예약 조회 '+timeLabel(c.checked_at):'예약 새로고침으로 확인해 주세요';
  $('enabled').checked=value.settings.enabled;$('clear-credentials').disabled=!value.credentials_saved||value.busy||saving;
  if(!dirty){$('time').value=`${String(value.settings.hour).padStart(2,'0')}:${String(value.settings.minute).padStart(2,'0')}`;$('enabled').checked=value.settings.enabled;document.querySelectorAll('[name=weekday]').forEach(x=>x.checked=value.settings.weekdays.includes(Number(x.value)));}
  $('enabled').disabled=saving;$('settings-form').querySelector('button').disabled=value.busy||saving;
